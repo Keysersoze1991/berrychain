@@ -1,1 +1,1 @@
-9d6c9a935858af3b6485a64a817829275be5bad7cf5d4f22e5289a62ba670794 *berrychain-wallet-0.16.4.apk
+f2e18bba9130290f721aaeaa19d2af149f3b4c126dcc5c299f26aae6d3c7be45 *berrychain-wallet-0.17.0.apk
