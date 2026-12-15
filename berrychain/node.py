@@ -326,10 +326,12 @@ def key_history(rec: dict) -> dict:
     """Every receiving key an account has published, oldest first, with the
     wrapped backup of each rotated key (None when the owner chose not to)."""
     first = rec.get("registration_enc_pub") or rec["enc_pub"]
-    keys = [{"enc_pub": first, "height": rec.get("registered_height", 0), "backup": None, "root": True}]
+    first_kem = rec.get("registration_kem_pub") or (rec.get("kem_pub") if not rec.get("rotations") else None)
+    keys = [{"enc_pub": first, "height": rec.get("registered_height", 0), "backup": None, "root": True, "kem_pub": first_kem}]
     for r in rec.get("rotations", []):
-        keys.append({"enc_pub": r["enc_pub"], "height": r["height"], "backup": r.get("backup"), "root": False})
-    return {"current": rec["enc_pub"], "keys": keys}
+        keys.append({"enc_pub": r["enc_pub"], "height": r["height"], "backup": r.get("backup"), "root": False,
+                     "kem_pub": r.get("kem_pub")})
+    return {"current": rec["enc_pub"], "current_kem_pub": rec.get("kem_pub"), "keys": keys}
 
 
 def make_handler(node: Node):
@@ -416,6 +418,7 @@ def make_handler(node: Node):
                                    "grant_claimant_min_age": c.profile.get("grant_claimant_min_age", 0),
                                    "rename_cooldown_blocks": c.profile.get("rename_cooldown_blocks", 0),
                                    "sealed_post_activation": c.profile.get("sealed_post_activation", 0),
+                                   "pq_seal_activation": c.profile.get("pq_seal_activation", 0),
                                    "service_claims_per_window": c.profile.get("service_claims_per_window", 0),
                                    "service_claim_window_blocks": c.profile.get("service_claim_window_blocks", 0),
                                    "reserve": params.RESERVE_ADDRESS,

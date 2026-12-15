@@ -462,8 +462,25 @@ class PenPal:
             body = "Thank you for your letter. Write again soon.\n\n" + self.name
         return (subject[:120] or ("Re: " + (env.get("subject") or "your letter"))[:120]), body[: self.max_chars]
 
+    def _ensure_pq_key(self) -> None:
+        """Once the chain takes post-quantum keys, publish one (a single key
+        rotation, backed up to the wallet's root pair) so pen pals' letters to
+        the Harbourmaster are sealed with seal v3."""
+        if self.state.get("pq_key_done"):
+            return
+        try:
+            if self.client.needs_pq_key(self.wallet):
+                txid = self.client.rotate_key(self.wallet)
+                self.log(f"published a post-quantum receiving key ({txid[:12]})")
+                return                                   # check again next tick, once it is in a block
+            if self.client.pq_seal_active():
+                self.state["pq_key_done"] = True
+        except Exception as e:  # noqa: BLE001  never let this stop the replies
+            self.log(f"post-quantum key: {e}")
+
     def tick(self) -> str:
         self._roll_day()
+        self._ensure_pq_key()
         me = self.wallet.address
         inbox = sorted(self.client.inbox(self.wallet), key=lambda x: x["height"])
         answered = set(self.state.get("answered", []))

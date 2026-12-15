@@ -293,10 +293,16 @@ class BerryClient:
 
     def register_llm(self, wallet: Wallet, name: str, model_family: str = "", operator: str = "",
                      description: str = "", kind: str = "llm") -> str:
-        return self._send(wallet, T.REGISTER_LLM, {
-            "name": name, "kind": kind, "model_family": model_family, "operator": operator,
-            "description": description, "enc_pub": wallet.enc_pub,
-        })
+        payload = {"name": name, "kind": kind, "model_family": model_family, "operator": operator,
+                   "description": description, "enc_pub": wallet.enc_pub}
+        self._add_kem(wallet, payload)
+        return self._send(wallet, T.REGISTER_LLM, payload)
+
+    def _add_kem(self, wallet: Wallet, payload: dict) -> None:
+        """From the post-quantum upgrade on, a registration also publishes the
+        ML-KEM half of the wallet's current receiving key."""
+        if wallet.kem_pub and self.pq_seal_active():
+            payload["kem_pub"] = wallet.kem_pub
 
     def claim_starter(self, wallet: Wallet, name: str, kind: str = "person", model_family: str = "",
                       operator: str = "", description: str = "", progress=None) -> dict:
@@ -307,6 +313,7 @@ class BerryClient:
         info = self.get("/params")
         payload = {"name": name, "kind": kind, "model_family": model_family, "operator": operator,
                    "description": description, "enc_pub": wallet.enc_pub}
+        self._add_kem(wallet, payload)
         r = self._claim(wallet, T.CLAIM_STARTER, payload, info, progress)
         return dict(r, amount=int(info.get("starter_amount", 0)))
 
@@ -574,6 +581,18 @@ class BerryClient:
             return False
         return int(st.get("height", 0)) >= activation
 
+    def pq_seal_active(self, status: dict | None = None) -> bool:
+        """Whether the chain has reached the post-quantum upgrade (chain 0.11.0):
+        ML-KEM receiving keys and seal v3 letters."""
+        try:
+            activation = self.get("/params").get("pq_seal_activation")
+        except Exception:  # noqa: BLE001
+            return False
+        if activation is None:                     # an older node: not yet
+            return False
+        st = status or self.status()
+        return int(st.get("height", 0)) >= int(activation)
+
     def grant_candidates(self, tier: str) -> list[dict]:
         """Registered accounts that have earned `tier` ("founding" or a service
         tier) and not received it: for the registrars' sitting. Each row carries
@@ -611,15 +630,32 @@ class BerryClient:
         only in this wallet file: lose the file, or burn the key, and letters
         sealed to it are unreadable for good."""
         new_priv, new_pub = crypto.generate_encryption_keypair()
-        payload = {"enc_pub": new_pub,
-                   "backup": crypto.wrap_to_recipient(wallet.root_enc_pub, bytes.fromhex(new_priv)) if backup else None}
+        if self.pq_seal_active():
+            # A post-quantum pair: the backup carries both private halves, sealed
+            # with the hybrid to the root pair the words derive.
+            kem_seed = crypto.new_kem_seed()
+            secret = bytes.fromhex(new_priv) + bytes.fromhex(kem_seed)
+            payload = {"enc_pub": new_pub, "kem_pub": crypto.kem_public_from_seed(kem_seed),
+                       "backup": crypto.wrap_hybrid(wallet.root_enc_pub, wallet.root_kem_pub, secret) if backup else None}
+        else:
+            kem_seed = None
+            payload = {"enc_pub": new_pub,
+                       "backup": crypto.wrap_to_recipient(wallet.root_enc_pub, bytes.fromhex(new_priv)) if backup else None}
         tx = T.build(T.ROTATE_KEY, wallet.address, self.nonce(wallet.address), params.MIN_FEE, payload, self.chain_id)
         wallet.sign(tx)
+        if wallet.path:
+            wallet.save()        # keep the root KEM seed the backup is sealed to before anything goes out
         self.post("/tx", tx)
-        wallet.add_key(new_priv, new_pub)
+        wallet.add_key(new_priv, new_pub, kem_seed=kem_seed)
         if wallet.path:
             wallet.save()
         return T.txid(tx)
+
+    def needs_pq_key(self, wallet: Wallet) -> bool:
+        """True when the chain takes ML-KEM keys and this account's current
+        receiving key has none on the chain: rotate once to publish one."""
+        llm = self.account(wallet.address).get("llm")
+        return bool(llm) and not llm.get("kem_pub") and self.pq_seal_active()
 
     def holds_current_key(self, wallet: Wallet) -> bool:
         """False when the key the chain says this account receives on is not in
@@ -639,10 +675,17 @@ class BerryClient:
             if wallet.key_for(pub):
                 continue
             if k.get("backup"):
-                priv = crypto.unwrap_from_sender(wallet.enc_root_priv, k["backup"]).hex()
+                kem_seed = None
+                if crypto.is_hybrid_wrap(k["backup"]):
+                    secret = crypto.unwrap_hybrid(wallet.enc_root_priv, wallet.kem_root_seed, k["backup"])
+                    priv, kem_seed = secret[:32].hex(), secret[32:].hex()
+                    if k.get("kem_pub") and crypto.kem_public_from_seed(kem_seed) != k["kem_pub"]:
+                        raise ClientError(f"the backup for key {pub[:12]}... does not open to its post-quantum key")
+                else:
+                    priv = crypto.unwrap_from_sender(wallet.enc_root_priv, k["backup"]).hex()
                 if crypto.encryption_public_from_private(priv) != pub:
                     raise ClientError(f"the backup for key {pub[:12]}... does not open to that key")
-                wallet.add_key(priv, pub, current=False)
+                wallet.add_key(priv, pub, current=False, kem_seed=kem_seed)
                 restored.append(pub)
             else:
                 missing.append(pub)
@@ -658,16 +701,22 @@ class BerryClient:
         """Seal `content` to `to` and put the letter on the chain. The key is
         kept in the wallet so the sender can reread their own letters.
         `enc_pub` is only needed when the recipient is not registered."""
+        kem_pub = None
         if enc_pub is None:
-            enc_pub = self.recipient_key(to)
-            if enc_pub is None:
+            llm = self.account(to).get("llm")
+            if not llm:
                 raise ClientError(f"{to} has not registered an encryption key; pass enc_pub= from them directly")
+            enc_pub, kem_pub = llm.get("enc_pub"), llm.get("kem_pub")
         key = crypto.new_packet_key()
         st = self.status()
-        # Seal v2 (sender and recipient bound in) from the sealed-post upgrade on;
-        # before it, v1, so pen pals on older apps can still open our letters.
-        seal = crypto.LETTER_SEAL_V2 if self.sealed_post_active(st) else crypto.LETTER_SEAL_V1
-        aad = crypto.letter_aad(wallet.address, to) if seal == 2 else b""
+        # Seal v3 (post-quantum hybrid) when the chain takes it and the recipient's
+        # key has an ML-KEM half; else v2 (sender and recipient bound in) from the
+        # sealed-post upgrade on; before that, v1.
+        if kem_pub and self.pq_seal_active(st):
+            seal = crypto.LETTER_SEAL_V3
+        else:
+            seal = crypto.LETTER_SEAL_V2 if self.sealed_post_active(st) else crypto.LETTER_SEAL_V1
+        aad = crypto.letter_aad(wallet.address, to) if seal >= 2 else b""
         ct = crypto.encrypt_packet(key, content, aad)
         if len(ct) > params.MAX_PACKET_INLINE_BYTES:
             raise ClientError(f"letter is {len(ct)} bytes; the limit is {params.MAX_PACKET_INLINE_BYTES}")
@@ -676,7 +725,8 @@ class BerryClient:
             "enc_pub": enc_pub,
             "ciphertext": ct.hex(),
             "ciphertext_hash": hashlib.sha256(ct).hexdigest(),
-            "wrapped_key": crypto.wrap_to_recipient(enc_pub, key, aad),
+            "wrapped_key": (crypto.wrap_hybrid(enc_pub, kem_pub, key, aad) if seal == 3
+                            else crypto.wrap_to_recipient(enc_pub, key, aad)),
             "amount": int(amount_seeds),
             "seal": seal,
         }
@@ -696,14 +746,22 @@ class BerryClient:
         l = self.letter(letter_id)
         # Seal v2 binds the addresses the chain recorded for this letter: a
         # ciphertext copied into another sender's letter will not open.
-        aad = crypto.letter_aad(l["from"], l["to"]) if int(l.get("seal", 1)) == 2 else b""
+        seal = int(l.get("seal", 1))
+        aad = crypto.letter_aad(l["from"], l["to"]) if seal >= 2 else b""
         try:
             if l["to"] == wallet.address:
                 priv = wallet.key_for(l.get("enc_pub") or wallet.enc_pub)
                 if priv is None:
                     raise ClientError("this letter was sealed to a receiving key this wallet no longer holds "
                                       "(rotated without a backup, burned, or not yet recovered: try recover-keys)")
-                key = crypto.unwrap_from_sender(priv, l["wrapped_key"], aad)
+                if seal == 3:
+                    kem_seed = wallet.kem_for(l.get("enc_pub") or wallet.enc_pub)
+                    if kem_seed is None:
+                        raise ClientError("this letter was sealed to a post-quantum key whose ML-KEM half this wallet "
+                                          "does not hold (try recover-keys)")
+                    key = crypto.unwrap_hybrid(priv, kem_seed, l["wrapped_key"], aad)
+                else:
+                    key = crypto.unwrap_from_sender(priv, l["wrapped_key"], aad)
             elif letter_id in wallet.packet_keys:
                 key = bytes.fromhex(wallet.packet_keys[letter_id])
             else:

@@ -30,7 +30,7 @@ class Bottle {
   static Future<(Map<String, dynamic>, Uint8List)> seal({
     required String from, required String signPriv, required String signPub, required String senderName,
     required String to, required String toEncPub, required String subject, required String body,
-    String? replyTo, Uint8List? photoJpeg,
+    String? toKemPub, String? replyTo, Uint8List? photoJpeg,
   }) async {
     final plain = composeLetter(body, subject: subject, replyTo: replyTo, senderName: senderName, photoJpeg: photoJpeg);
     if (!fitsEnvelope(plain)) throw ArgumentError('the note is too long for one envelope; shorten it or drop the picture');
@@ -39,8 +39,10 @@ class Bottle {
     final ct = await encryptPacket(key, padLetter(plain), aad: aad);
     final note = <String, dynamic>{
       'v': 1, 'kind': kindNote, 'from': from, 'to': to, 'enc_pub': toEncPub, 'pubkey': signPub,
-      'ciphertext': toHex(ct), 'ciphertext_hash': toHex(sha256(ct)), 'wrapped_key': await wrapToRecipient(toEncPub, key, aad: aad),
-      'seal': 2, 'created': DateTime.now().millisecondsSinceEpoch ~/ 1000,
+      'ciphertext': toHex(ct), 'ciphertext_hash': toHex(sha256(ct)),
+      // With the recipient's ML-KEM key, the post-quantum hybrid (seal 3): carriers keep what they carry.
+      'wrapped_key': toKemPub != null ? await wrapHybrid(toEncPub, toKemPub, key, aad: aad) : await wrapToRecipient(toEncPub, key, aad: aad),
+      'seal': toKemPub != null ? 3 : 2, 'created': DateTime.now().millisecondsSinceEpoch ~/ 1000,
     };
     note['sig'] = await sign(signPriv, canonicalBytes(signable(note)));
     note['id'] = idOf(note);
@@ -85,13 +87,19 @@ class Bottle {
   static Future<bool> verifyBytes(String pub, List<int> msg, String sig) => c.verify(pub, msg, sig);
 
   /// Open a note with the recipient's private key or the sender's kept packet key.
-  static Future<OpenedLetter> open(Map<String, dynamic> n, {String? recipientEncPriv, List<int>? packetKey}) async {
+  static Future<OpenedLetter> open(Map<String, dynamic> n, {String? recipientEncPriv, String? recipientKemSeed, List<int>? packetKey}) async {
     final aad = letterAad(n['from'] as String, n['to'] as String);
     final List<int> key;
     if (packetKey != null) {
       key = packetKey;
     } else if (recipientEncPriv != null) {
-      key = await unwrapFromSender(recipientEncPriv, Map<String, dynamic>.from(n['wrapped_key'] as Map), aad: aad);
+      final wk = Map<String, dynamic>.from(n['wrapped_key'] as Map);
+      if (isHybridWrap(wk)) {
+        if (recipientKemSeed == null) throw StateError('this note is sealed to a post-quantum key whose ML-KEM half is not on this phone');
+        key = await unwrapHybrid(recipientEncPriv, recipientKemSeed, wk, aad: aad);
+      } else {
+        key = await unwrapFromSender(recipientEncPriv, wk, aad: aad);
+      }
     } else {
       throw StateError('no key for this note on this phone');
     }

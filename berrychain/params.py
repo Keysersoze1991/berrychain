@@ -138,6 +138,11 @@ PROFILES = {
         "sealed_post_activation": 45000,
         "service_claims_per_window": 20,      # self-claimed service-1 grants accepted per window
         "service_claim_window_blocks": 1440,  # ~1 day
+        # Upgrade 4 (chain 0.11.0, "sealed post v3"): receiving keys may carry an
+        # ML-KEM-768 key, and letters may be sealed with the X25519 + ML-KEM-768
+        # hybrid (seal version 3). Seal v2 stays valid. Announced ahead; seeds and
+        # miners install before it.
+        "pq_seal_activation": 130000,
     },
     "devnet": {
         "chain_id": "berry-dev",
@@ -156,6 +161,7 @@ PROFILES = {
         "sealed_post_activation": 0,
         "service_claims_per_window": 3,
         "service_claim_window_blocks": 5,
+        "pq_seal_activation": 0,
     },
 }
 

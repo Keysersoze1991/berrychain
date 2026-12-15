@@ -22,15 +22,20 @@ class Wallet {
   /// Every receiving key this wallet holds, public -> private.
   final Map<String, String> encKeys;
   final Map<String, String> packetKeys;
+  /// Post-quantum halves: ML-KEM-768 seeds keyed by the X25519 public key they
+  /// pair with. The root pair's seed comes from the words (or is random for a
+  /// wallet without words, and kept in the file).
+  final Map<String, String> kemKeys;
+  final String kemRootSeed;
   final String? mnemonic;
   String? path;
   String? passphrase; // remembered for the session so saves stay sealed
 
   Wallet._(this.label, this.signPriv, this.signPub, this.encPriv, this.encPub, this.address, this.packetKeys, this.mnemonic,
-      this.encRootPriv, this.encRootPub, this.encKeys);
+      this.encRootPriv, this.encRootPub, this.encKeys, this.kemKeys, this.kemRootSeed);
 
   static Future<Wallet> _fromKeys(String label, String sp, String ep, Map<String, String> keys, String? mnemonic,
-      {String? rootPriv, Map<String, String>? encKeys}) async {
+      {String? rootPriv, Map<String, String>? encKeys, Map<String, String>? kemKeys, String? kemRootSeed}) async {
     final spub = await signPublicFromPrivate(sp);
     final epub = await encryptionPublicFromPrivate(ep);
     final rp = rootPriv ?? ep;
@@ -38,7 +43,10 @@ class Wallet {
     final all = <String, String>{...?encKeys};
     all.putIfAbsent(rpub, () => rp);
     all.putIfAbsent(epub, () => ep);
-    return Wallet._(label, sp, spub, ep, epub, addressFromPubkey(spub), keys, mnemonic, rp, rpub, all);
+    final rootKem = kemRootSeed ?? (mnemonic != null ? await kemSeedFromPhrase(mnemonic) : newKemSeed());
+    final kems = <String, String>{...?kemKeys};
+    kems.putIfAbsent(rpub, () => rootKem);
+    return Wallet._(label, sp, spub, ep, epub, addressFromPubkey(spub), keys, mnemonic, rp, rpub, all, kems, rootKem);
   }
 
   /// A brand-new wallet with a fresh twelve-word recovery phrase.
@@ -62,7 +70,8 @@ class Wallet {
     }
     Map<String, String> strMap(dynamic m) => <String, String>{for (final e in ((m as Map?) ?? {}).entries) e.key as String: e.value as String};
     final w = await _fromKeys((d['label'] as String?) ?? '', secrets['sign_priv'] as String, secrets['enc_priv'] as String, strMap(secrets['packet_keys']),
-        secrets['mnemonic'] as String?, rootPriv: secrets['enc_root_priv'] as String?, encKeys: strMap(secrets['enc_keys']));
+        secrets['mnemonic'] as String?, rootPriv: secrets['enc_root_priv'] as String?, encKeys: strMap(secrets['enc_keys']),
+        kemKeys: strMap(secrets['kem_keys']), kemRootSeed: secrets['kem_root_seed'] as String?);
     w.passphrase = passphrase;
     return w;
   }
@@ -87,9 +96,24 @@ class Wallet {
   /// not yet recovered from the chain).
   String? keyFor(String encPubHex) => encKeys[encPubHex];
 
+  /// The ML-KEM seed paired with one of this wallet's receiving keys, if any.
+  String? kemFor(String encPubHex) => kemKeys[encPubHex];
+
+  final Map<String, String> _kemPubCache = {};
+  String _kemPubOf(String seed) => _kemPubCache.putIfAbsent(seed, () => kemPublicFromSeed(seed));
+
+  /// The ML-KEM public key paired with the current receiving key, if any.
+  String? get kemPub {
+    final s = kemFor(encPub);
+    return s == null ? null : _kemPubOf(s);
+  }
+
+  String get rootKemPub => _kemPubOf(kemRootSeed);
+
   /// Remember a receiving key; by default it becomes the current one.
-  void addKey(String priv, String pub, {bool current = true}) {
+  void addKey(String priv, String pub, {bool current = true, String? kemSeed}) {
     encKeys[pub] = priv;
+    if (kemSeed != null) kemKeys[pub] = kemSeed;
     if (current) {
       encPriv = priv;
       encPub = pub;
@@ -100,13 +124,15 @@ class Wallet {
   /// would bring it straight back) and neither can the current one: rotate first.
   bool burnKey(String pub) {
     if (pub == encRootPub || pub == encPub) return false;
+    kemKeys.remove(pub);
     return encKeys.remove(pub) != null;
   }
 
   Map<String, dynamic> publicInfo() => {'label': label, 'address': address, 'sign_pub': signPub, 'enc_pub': encPub};
 
   Future<Map<String, dynamic>> toJson() async {
-    final secrets = <String, dynamic>{'sign_priv': signPriv, 'enc_priv': encPriv, 'packet_keys': packetKeys, 'enc_keys': encKeys, 'enc_root_priv': encRootPriv};
+    final secrets = <String, dynamic>{'sign_priv': signPriv, 'enc_priv': encPriv, 'packet_keys': packetKeys, 'enc_keys': encKeys, 'enc_root_priv': encRootPriv,
+        'kem_keys': kemKeys, 'kem_root_seed': kemRootSeed};
     if (mnemonic != null) secrets['mnemonic'] = mnemonic;
     final p = passphrase;
     if (p == null || p.isEmpty) throw WalletLocked('refusing to write an unsealed wallet');

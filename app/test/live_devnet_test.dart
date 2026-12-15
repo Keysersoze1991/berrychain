@@ -154,4 +154,47 @@ void main() {
     expect(back.packetKeys[lid], toHex(key));
     await tmp.delete(recursive: true);
   }, timeout: const Timeout(Duration(minutes: 5)));
+
+  test('post-quantum seal v3: phone-built registration and letter, accepted by a real node, opened on the phone', () async {
+    final node = Node(url);
+    final st = await node.status();
+    final chainId = st['chain_id'] as String;
+    final info = await node.params();
+    expect(info['pq_seal_activation'], isNotNull, reason: 'the node must be 0.11.0 or newer');
+    final miner = await Wallet.create(label: 'miner');
+    Future<void> mine([int n = 1]) => node.post('/mine', {'miner': miner.address, 'blocks': n});
+    Future<void> claimPq(Wallet w, String name) async {
+      final payload = {'name': name, 'kind': 'person', 'model_family': '', 'operator': '', 'description': '', 'enc_pub': w.encPub,
+          'kem_pub': w.kemPub, 'work_nonce': 0};
+      final tx = buildTx(TxType.claimStarter, w.address, await node.nextNonce(w.address), minFee, payload, chainId);
+      grindClaim(tx, info['starter_claim_work_bits'] as int);
+      await w.sign(tx);
+      await node.sendTx(tx);
+    }
+
+    final ann = await Wallet.create(label: 'ann'), ben = await Wallet.create(label: 'ben');
+    await claimPq(ann, 'Ann');
+    await claimPq(ben, 'Ben');
+    await mine();
+    final reg = (await node.account(ben.address))['llm'] as Map;
+    expect(reg['kem_pub'], ben.kemPub);
+
+    final key = newPacketKey();
+    final aad = letterAad(ann.address, ben.address);
+    final ct = await encryptPacket(key, padLetter(composeLetter('Sealed for the long haul.', senderName: 'ann')), aad: aad);
+    final payload = {
+      'to': ben.address, 'enc_pub': reg['enc_pub'], 'ciphertext': toHex(ct), 'ciphertext_hash': toHex(sha256(ct)),
+      'wrapped_key': await wrapHybrid(reg['enc_pub'] as String, reg['kem_pub'] as String, key, aad: aad), 'amount': 0, 'seal': 3,
+    };
+    final ltx = buildTx(TxType.sendLetter, ann.address, await node.nextNonce(ann.address), (await node.status())['letter_fee'] as int, payload, chainId);
+    await ann.sign(ltx);
+    final lid = txid(ltx);
+    expect(await node.sendTx(ltx), lid);
+    await mine();
+    final full = await node.letter(lid);
+    expect(full['seal'], 3);
+    final got = await unwrapHybrid(ben.encPriv, ben.kemFor(ben.encPub)!, Map<String, dynamic>.from(full['wrapped_key'] as Map), aad: aad);
+    final opened = openLetter(await decryptPacket(got, fromHex(full['ciphertext'] as String), aad: aad));
+    expect(opened.body, 'Sealed for the long haul.');
+  });
 }

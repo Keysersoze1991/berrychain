@@ -35,6 +35,7 @@ from .crypto import (
     address_from_pubkey,
     is_valid_address,
     is_valid_enc_pub,
+    is_valid_kem_pub,
     verify,
 )
 
@@ -245,6 +246,32 @@ class State:
         """Upgrade 3 (chain 0.10.0): seal v2 letters, service-2 by registrars,
         rolling cap on service-1 self-claims, the reserve."""
         return height >= int(self.profile.get("sealed_post_activation", 0))
+
+    def pq_seal_active(self, height: int) -> bool:
+        """Upgrade 4 (chain 0.11.0): ML-KEM receiving keys and seal v3 letters."""
+        return height >= int(self.profile.get("pq_seal_activation", 10 ** 12))
+
+    def _kem_pub(self, p: dict, height: int) -> str | None:
+        """An optional ML-KEM-768 public key in a payload, checked."""
+        kem = p.get("kem_pub")
+        if kem is None:
+            return None
+        if not self.pq_seal_active(height):
+            raise TxError(f"kem_pub is not accepted until height {self.profile.get('pq_seal_activation')}")
+        if not is_valid_kem_pub(kem):
+            raise TxError("kem_pub must be a valid ML-KEM-768 public key (2368 hex chars)")
+        return kem
+
+    @staticmethod
+    def _wrap_shape(wk, what: str, ct_bytes: int, hybrid: bool) -> None:
+        keys = {"epk", "kem_ct", "nonce", "ct"} if hybrid else {"epk", "nonce", "ct"}
+        if not isinstance(wk, dict) or set(wk) != keys:
+            raise TxError(f"{what} must be {{{', '.join(sorted(keys))}}} hex strings")
+        _hex(wk["epk"], 32, f"{what}.epk")
+        if hybrid:
+            _hex(wk["kem_ct"], 1088, f"{what}.kem_ct")
+        _hex(wk["nonce"], 12, f"{what}.nonce")
+        _hex(wk["ct"], ct_bytes, f"{what}.ct")
 
     def grant_amount(self, tier: str, height: int) -> int:
         """What a grant of `tier` pays if issued at `height`: the base amount
@@ -464,6 +491,9 @@ class State:
         }
         if not is_valid_enc_pub(rec["enc_pub"]):
             raise TxError("enc_pub must be a valid X25519 public key (64 hex chars)")
+        kem = self._kem_pub(p, height)
+        if kem is not None:
+            rec["kem_pub"] = kem
         return rec
 
     def _apply_register_llm(self, tx, height):
@@ -856,14 +886,17 @@ class State:
             raise TxError("invalid recipient")
         reg = self.llms.get(to)
         enc_pub = p.get("enc_pub")
+        kem_pub = None                                   # the ML-KEM half of the key the letter is sealed to
         if reg is not None:
             if enc_pub is not None and enc_pub != reg["enc_pub"]:
                 prev = reg.get("prev_enc_pub")
                 since = reg.get("enc_since", 0)
                 if not (prev == enc_pub and height - since <= params.KEY_GRACE_BLOCKS):
                     raise TxError("enc_pub does not match the recipient's current receiving key")
+                kem_pub = reg.get("prev_kem_pub")
             else:
                 enc_pub = reg["enc_pub"]
+                kem_pub = reg.get("kem_pub")
         elif not is_valid_enc_pub(enc_pub):
             raise TxError("recipient is not registered; supply their X25519 enc_pub")
         amount = p.get("amount", 0)
@@ -884,16 +917,17 @@ class State:
         if hashlib.sha256(raw).hexdigest() != ct_hash:
             raise TxError("ciphertext_hash does not match ciphertext")
         seal = p.get("seal", 1)
-        if seal not in (1, 2):
-            raise TxError("seal must be 1 or 2")
+        if seal not in (1, 2, 3):
+            raise TxError("seal must be 1, 2 or 3")
         if seal == 1 and self.sealed_post_active(height):
             raise TxError("letters must be sealed with seal version 2 now (sender and recipient bound in): update the app")
+        if seal == 3:
+            if not self.pq_seal_active(height):
+                raise TxError(f"seal version 3 is not accepted until height {self.profile.get('pq_seal_activation')}")
+            if kem_pub is None:
+                raise TxError("seal version 3 needs a recipient whose receiving key has an ML-KEM key on the chain")
         wk = p.get("wrapped_key")
-        if not isinstance(wk, dict) or set(wk) != {"epk", "nonce", "ct"}:
-            raise TxError("wrapped_key must be {epk, nonce, ct} hex strings")
-        _hex(wk["epk"], 32, "wrapped_key.epk")
-        _hex(wk["nonce"], 12, "wrapped_key.nonce")
-        _hex(wk["ct"], 48, "wrapped_key.ct")
+        self._wrap_shape(wk, "wrapped_key", 48, hybrid=(seal == 3))
         self._require_funds(tx["from"], amount, tx["fee"])
         lid = T.txid(tx)
         if lid in self.letters:
@@ -961,20 +995,34 @@ class State:
             raise TxError("enc_pub must be a 32-byte hex X25519 public key")
         if new == rec["enc_pub"] or any(r["enc_pub"] == new for r in rec.get("rotations", [])):
             raise TxError("that key has been used by this account before")
+        kem = self._kem_pub(p, height)
         backup = p.get("backup")
         if backup is not None:
-            if not isinstance(backup, dict) or set(backup) != {"epk", "nonce", "ct"}:
-                raise TxError("backup must be {epk, nonce, ct} hex strings or absent")
-            _hex(backup["epk"], 32, "backup.epk")
-            _hex(backup["nonce"], 12, "backup.nonce")
-            _hex(backup["ct"], 48, "backup.ct")
+            # A hybrid backup carries the new X25519 private key and its ML-KEM seed
+            # (32 + 64 bytes) sealed to the root pair; a classic one only the former.
+            hybrid = isinstance(backup, dict) and "kem_ct" in backup
+            if hybrid and not self.pq_seal_active(height):
+                raise TxError(f"a post-quantum backup is not accepted until height {self.profile.get('pq_seal_activation')}")
+            self._wrap_shape(backup, "backup", (32 + 64 + 16) if hybrid else 48, hybrid)
         self._require_funds(tx["from"], 0, tx["fee"])
         self._touch(self.llms, tx["from"])
         rec.setdefault("registration_enc_pub", rec["enc_pub"])
+        if "kem_pub" in rec:
+            rec.setdefault("registration_kem_pub", rec["kem_pub"])
         rec["prev_enc_pub"] = rec["enc_pub"]
         rec["enc_pub"] = new
         rec["enc_since"] = height
-        rec.setdefault("rotations", []).append({"enc_pub": new, "height": height, "backup": dict(backup) if backup else None})
+        if self.pq_seal_active(height):
+            # The ML-KEM half follows its X25519 key: the old one stays usable for the grace period.
+            rec["prev_kem_pub"] = rec.get("kem_pub")
+            if kem is not None:
+                rec["kem_pub"] = kem
+            else:
+                rec.pop("kem_pub", None)
+        entry = {"enc_pub": new, "height": height, "backup": dict(backup) if backup else None}
+        if kem is not None:
+            entry["kem_pub"] = kem
+        rec.setdefault("rotations", []).append(entry)
 
     def _apply_rate_seller(self, tx, height):
         p = tx["payload"]

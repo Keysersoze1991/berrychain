@@ -1,7 +1,7 @@
 name: berrychain_app
 description: BerryChain wallet and letterbox. Hold BERRY, claim a starter, send and receive coins, and exchange sealed end-to-end encrypted letters.
 publish_to: "none"
-version: 0.16.4+35
+version: 0.17.0+36
 
 environment:
   sdk: ^3.5.0
@@ -11,6 +11,9 @@ dependencies:
     sdk: flutter
   crypto: ^3.0.5
   cryptography: ^2.7.0
+  # ML-KEM-768 (FIPS 203) for post-quantum letter seals. Pure Dart, so it runs on the
+  # web letterbox too. Pinned exactly: a crypto library is upgraded deliberately.
+  pqcrypto: 0.4.5
   pointycastle: ^4.0.0
   http: ^1.2.2
   path_provider: ^2.1.4

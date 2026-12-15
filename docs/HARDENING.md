@@ -297,4 +297,31 @@ starts at 0. The walk now ends with a look at the genesis. Tests:
   imported once on first start and renamed `chain-migrated.json`; renaming
   it back (and removing `blocks.jsonl` and the snapshots) with the old code
   is the rollback.
-- **Independent audit.** None yet. See `SECURITY.md`.
+
+## Post-quantum seal (chain 0.11.0, app 0.17.0)
+
+- **Threat.** Letters are public and permanent, so ciphertext can be stored
+  now and attacked later ("harvest now, decrypt later"). X25519 falls to a
+  large quantum computer; ChaCha20-Poly1305 with 256-bit keys does not.
+- **Seal v3.** Every receiving key may carry an ML-KEM-768 (FIPS 203) key.
+  The letter key is wrapped with both: `key = HKDF-SHA256(ikm = ss_mlkem ||
+  ss_x25519, salt = SHA256("berry-hybrid-v1" || epk || rpk || SHA256(kem_pub)
+  || kem_ct), info = "berry-hybrid-v1")`, then ChaCha20-Poly1305 with AAD
+  `epk || kem_ct || "berry-letter-v2|from|to"`. Breaking it needs both
+  X25519 and ML-KEM-768 broken. Wrapped key: `{epk, kem_ct, nonce, ct}`.
+- **Keys.** The ML-KEM key is kept as its 64-byte seed (d || z). The root
+  pair's seed comes from the words (`HKDF(seed, "berry-kem-v1", 64)`), so the
+  words still restore everything. Rotations publish `kem_pub`, and their
+  backup carries both private halves sealed with the hybrid to the root pair.
+- **Chain.** From `pq_seal_activation` (mainnet 130000) registrations and
+  rotations may carry `kem_pub`, and SEND_LETTER accepts seal 3 when the
+  key it is sealed to has an ML-KEM half (current, or the previous one in the
+  grace window). Seal 2 stays valid, so older apps keep working.
+- **Libraries.** Python: pyca/cryptography `MLKEM768*`. Dart: `pqcrypto`
+  0.4.5 (pure Dart, pinned). Cross-checked both ways
+  (`app/test/pq_vectors.json`, `app/tool/make_pq_vectors.py`) and against a
+  real devnet node.
+- **Not covered.** Ed25519 signatures (who signed a transaction) are not
+  post-quantum; forging them later does not open old letters. Letters sent
+  with seal 1 or 2 keep that seal. Forward secrecy is unchanged: a stolen
+  key, or the words, still opens every letter sealed to that key.

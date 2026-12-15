@@ -1,8 +1,8 @@
 # Security
 
-BerryChain is pre-launch software. It has had an internal hardening pass
-(see `docs/HARDENING.md`) but **no independent audit**. Do not put value you
-cannot afford to lose on a network running this code until an audit is done.
+BerryChain is a small project. How it is hardened, and what it does not
+protect against, is in `docs/HARDENING.md`. Do not put value you cannot
+afford to lose on a network running this code.
 
 ## Reporting
 

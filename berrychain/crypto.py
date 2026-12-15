@@ -3,6 +3,9 @@ Cryptographic primitives for BerryChain.
 
 * Ed25519 for account signatures
 * X25519 + HKDF + ChaCha20-Poly1305 for wrapping packet keys to a buyer
+* X25519 + ML-KEM-768 (FIPS 203) hybrid for sealing letters from seal v3 on,
+  so a letter stays shut unless both are broken (a future quantum computer
+  breaks only the first)
 * ChaCha20-Poly1305 for encrypting packet contents
 * SHA-256 for hashing, addresses and proof-of-work
 """
@@ -16,6 +19,7 @@ from typing import Any
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PrivateKey, MLKEM768PublicKey
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
     Ed25519PublicKey,
@@ -162,11 +166,86 @@ def unwrap_from_sender(recipient_priv_hex: str, blob: dict, aad: bytes = b"") ->
     return ChaCha20Poly1305(key).decrypt(bytes.fromhex(blob["nonce"]), bytes.fromhex(blob["ct"]), epk_bytes + aad)
 
 
+# ---------------------------------------------------------------------------
+# Post-quantum receiving keys (ML-KEM-768, FIPS 203) and the hybrid wrap
+# ---------------------------------------------------------------------------
+# Every receiving key can carry an ML-KEM-768 key beside its X25519 key. The
+# KEM key is kept as its 64-byte FIPS 203 seed (d || z), so it can be derived
+# from the recovery words like the other keys.
+
+KEM_SEED_BYTES = 64
+KEM_PUB_BYTES = 1184
+KEM_CT_BYTES = 1088
+_HYBRID = b"berry-hybrid-v1"
+
+
+def new_kem_seed() -> str:
+    return os.urandom(KEM_SEED_BYTES).hex()
+
+
+def kem_public_from_seed(seed_hex: str) -> str:
+    return MLKEM768PrivateKey.from_seed_bytes(bytes.fromhex(seed_hex)).public_key().public_bytes_raw().hex()
+
+
+def is_valid_kem_pub(pub: Any) -> bool:
+    if not isinstance(pub, str) or len(pub) != 2 * KEM_PUB_BYTES:
+        return False
+    try:
+        MLKEM768PublicKey.from_public_bytes(bytes.fromhex(pub))
+        return True
+    except ValueError:
+        return False
+
+
+def _derive_hybrid(ss_pq: bytes, ss_ec: bytes, epk: bytes, rpk: bytes, kem_ct: bytes, kem_pub: bytes) -> bytes:
+    """One 32-byte key from both shared secrets. Both public keys, the KEM
+    ciphertext and the KEM public key are bound in, so neither half can be
+    swapped out; the key is safe while either X25519 or ML-KEM holds."""
+    salt = sha256(_HYBRID + epk + rpk + sha256(kem_pub) + kem_ct)
+    return HKDF(algorithm=SHA256(), length=32, salt=salt, info=_HYBRID).derive(ss_pq + ss_ec)
+
+
+def wrap_hybrid(recipient_pub_hex: str, recipient_kem_pub_hex: str, plaintext: bytes, aad: bytes = b"") -> dict:
+    """Seal `plaintext` to a receiving key pair (X25519 + ML-KEM-768).
+    Returns {epk, kem_ct, nonce, ct}."""
+    rpk = bytes.fromhex(recipient_pub_hex)
+    kem_pub = bytes.fromhex(recipient_kem_pub_hex)
+    eph = X25519PrivateKey.generate()
+    epk = eph.public_key().public_bytes(_RAW, _PUB_RAW)
+    ss_ec = eph.exchange(X25519PublicKey.from_public_bytes(rpk))
+    ss_pq, kem_ct = MLKEM768PublicKey.from_public_bytes(kem_pub).encapsulate()
+    key = _derive_hybrid(ss_pq, ss_ec, epk, rpk, kem_ct, kem_pub)
+    nonce = os.urandom(12)
+    ct = ChaCha20Poly1305(key).encrypt(nonce, plaintext, epk + kem_ct + aad)
+    return {"epk": epk.hex(), "kem_ct": kem_ct.hex(), "nonce": nonce.hex(), "ct": ct.hex()}
+
+
+def unwrap_hybrid(recipient_priv_hex: str, kem_seed_hex: str, blob: dict, aad: bytes = b"") -> bytes:
+    priv = X25519PrivateKey.from_private_bytes(bytes.fromhex(recipient_priv_hex))
+    rpk = priv.public_key().public_bytes(_RAW, _PUB_RAW)
+    kem = MLKEM768PrivateKey.from_seed_bytes(bytes.fromhex(kem_seed_hex))
+    kem_pub = kem.public_key().public_bytes_raw()
+    epk = bytes.fromhex(blob["epk"])
+    kem_ct = bytes.fromhex(blob["kem_ct"])
+    ss_ec = priv.exchange(X25519PublicKey.from_public_bytes(epk))
+    ss_pq = kem.decapsulate(kem_ct)
+    key = _derive_hybrid(ss_pq, ss_ec, epk, rpk, kem_ct, kem_pub)
+    return ChaCha20Poly1305(key).decrypt(bytes.fromhex(blob["nonce"]), bytes.fromhex(blob["ct"]), epk + kem_ct + aad)
+
+
+def is_hybrid_wrap(blob: Any) -> bool:
+    return isinstance(blob, dict) and "kem_ct" in blob
+
+
 # Sealed post v2 (chain 0.10.0): the sender's and recipient's addresses are bound
 # into both the wrapped key and the content, so a letter's ciphertext cannot be
 # re-sent under another sender's name or redirected and still open.
 LETTER_SEAL_V1 = 1
 LETTER_SEAL_V2 = 2
+# Sealed post v3 (chain 0.11.0): as v2, with the key wrapped by the X25519 +
+# ML-KEM-768 hybrid, so letters kept on the public chain today cannot be opened
+# later by a quantum computer that breaks elliptic curves.
+LETTER_SEAL_V3 = 3
 
 
 def letter_aad(sender: str, recipient: str) -> bytes:

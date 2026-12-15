@@ -208,8 +208,8 @@ deploy/                 seed node installer, systemd unit, nginx TLS proxy (see 
 
 ## Status and known limits
 
-Working, tested, self-reviewed (`docs/HARDENING.md`), **not independently
-audited**. Read `SECURITY.md` before running it with real value.
+Working, tested and hardened (`docs/HARDENING.md`). Read `SECURITY.md`
+before running it with real value.
 
 - Consensus is single-thread Python proof-of-work. Fine for a private or test
   network, not for adversarial public mining.

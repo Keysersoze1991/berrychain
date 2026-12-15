@@ -186,6 +186,7 @@ class Session extends ChangeNotifier {
   int? _knownNextNonce;                          // the chain's view at the last refresh
   int? _knownFee;
   final Map<String, String> _encPubs = {};       // receiving keys seen for other addresses, for sealing offline
+  final Map<String, String> _kemOf = {};         // their ML-KEM halves, keyed by the X25519 key they pair with
   final List<Map<String, dynamic>> _bottlesIn = [];  // bottles addressed to this wallet
   final List<Map<String, dynamic>> _bottlesOut = []; // bottles this wallet sent ('delivered' once a receipt comes back)
   bool verifying = false;                        // the chain check runs after the screen is current
@@ -320,6 +321,12 @@ class Session extends ChangeNotifier {
         (jsonDecode(pubs) as Map<String, dynamic>).forEach((k, v) => _encPubs[k] = v as String);
       } catch (_) {}
     }
+    final kems = await readText('${d}kempubs.json');
+    if (kems != null) {
+      try {
+        (jsonDecode(kems) as Map<String, dynamic>).forEach((k, v) => _kemOf[k] = v as String);
+      } catch (_) {}
+    }
     await outbox.load();
     final raw = await readText('${d}bottles.json');
     if (raw != null) {
@@ -378,14 +385,17 @@ class Session extends ChangeNotifier {
     var encPub = _encPubs[to];
     if (encPub == null) {
       try {
-        encPub = ((await node.account(to))['llm'] as Map<String, dynamic>?)?['enc_pub'] as String?;
-        if (encPub != null) { _encPubs[to] = encPub; _saveEncPubs(); }
+        final reg = (await node.account(to))['llm'] as Map<String, dynamic>?;
+        encPub = reg?['enc_pub'] as String?;
+        if (encPub != null) _noteKeys(to, encPub, reg?['kem_pub'] as String?);
       } on NodeError catch (e) {
         if (e.status != null) rethrow;
       }
     }
     if (encPub == null) throw ArgumentError('no receiving key for that address on this phone: write to them once with a connection, or wait until one of you is online');
-    final (note, key) = await Bottle.seal(from: w.address, signPriv: w.signPriv, signPub: w.signPub, senderName: w.label, to: to, toEncPub: encPub, subject: subject, body: body, replyTo: replyTo, photoJpeg: photoJpeg);
+    // Carriers keep what they carry: seal with the post-quantum hybrid when the recipient has published an ML-KEM key.
+    final (note, key) = await Bottle.seal(from: w.address, signPriv: w.signPriv, signPub: w.signPub, senderName: w.label, to: to, toEncPub: encPub,
+        toKemPub: _kemOf[encPub], subject: subject, body: body, replyTo: replyTo, photoJpeg: photoJpeg);
     w.packetKeys[note['id'] as String] = toHex(key);
     await w.save();
     _bottlesOut.insert(0, note);
@@ -484,7 +494,16 @@ class Session extends ChangeNotifier {
   Future<void> _saveEncPubs() async {
     try {
       await writeText('${await storeDir()}encpubs.json', jsonEncode(_encPubs));
+      await writeText('${await storeDir()}kempubs.json', jsonEncode(_kemOf));
     } catch (_) {}
+  }
+
+  /// Remember an address's receiving key (and its ML-KEM half, if published) for sealing offline.
+  void _noteKeys(String address, String encPub, String? kemPub) {
+    var changed = false;
+    if (_encPubs[address] != encPub) { _encPubs[address] = encPub; changed = true; }
+    if (kemPub != null && _kemOf[encPub] != kemPub) { _kemOf[encPub] = kemPub; changed = true; }
+    if (changed) _saveEncPubs();
   }
 
   // ------------------------------------------------------- the outbox and carrying
@@ -1158,6 +1177,11 @@ class Session extends ChangeNotifier {
   /// Sealed post v2 switches on at this height; an older node reports nothing, which counts as not yet.
   int get sealedPostActivation => (chainParams?['sealed_post_activation'] as int?) ?? LetterItem.pendingHeight;
   bool get sealedPostLive => (nodeHeight ?? lastKnownHeight) >= sealedPostActivation;
+  /// Chain 0.11.0: ML-KEM receiving keys and seal v3 (post-quantum) letters. An older node reports nothing.
+  int get pqSealActivation => (chainParams?['pq_seal_activation'] as int?) ?? LetterItem.pendingHeight;
+  bool get pqSealLive => (nodeHeight ?? lastKnownHeight) >= pqSealActivation;
+  /// Whether the chain takes post-quantum keys and ours is not on it yet.
+  bool get needsPqKey => pqSealLive && registry != null && registry!['kem_pub'] == null;
   bool get seatsLive => nodeHeight != null && nodeHeight! >= seatsActivation;
   String? get chainName => registry?['name'] as String?;
 
@@ -1198,11 +1222,21 @@ class Session extends ChangeNotifier {
     if (registry == null) throw StateError('claim your starter first; only a registered account can rotate');
     if (!rotationLive) throw StateError('key rotation switches on at block ${formatCount(rotateActivation)}');
     final (priv, pub) = await newEncryptionKeypair();
-    final payload = <String, dynamic>{'enc_pub': pub, 'backup': backup ? await wrapToRecipient(w.encRootPub, fromHex(priv)) : null};
+    final Map<String, dynamic> payload;
+    String? kemSeed;
+    if (pqSealLive) {
+      // A post-quantum pair: the backup carries both private halves, sealed with the hybrid to the root pair the words derive.
+      kemSeed = newKemSeed();
+      payload = {'enc_pub': pub, 'kem_pub': kemPublicFromSeed(kemSeed),
+          'backup': backup ? await wrapHybrid(w.encRootPub, w.rootKemPub, [...fromHex(priv), ...fromHex(kemSeed)]) : null};
+    } else {
+      payload = {'enc_pub': pub, 'backup': backup ? await wrapToRecipient(w.encRootPub, fromHex(priv)) : null};
+    }
     final tx = buildTx(TxType.rotateKey, w.address, await node.nextNonce(w.address), minFee, payload, Network.chainId);
     await w.sign(tx);
+    await w.save();                                   // keep the root ML-KEM seed the backup is sealed to
     await node.sendTx(tx);
-    w.addKey(priv, pub);
+    w.addKey(priv, pub, kemSeed: kemSeed);
     await w.save();
     notifyListeners();
     return txid(tx);
@@ -1219,9 +1253,19 @@ class Session extends ChangeNotifier {
       if (w.keyFor(pub) != null) continue;
       final backup = k['backup'];
       if (backup is Map) {
-        final priv = toHex(await unwrapFromSender(w.encRootPriv, Map<String, dynamic>.from(backup)));
+        final String priv;
+        String? kemSeed;
+        if (isHybridWrap(backup)) {
+          final secret = await unwrapHybrid(w.encRootPriv, w.kemRootSeed, Map<String, dynamic>.from(backup));
+          priv = toHex(secret.sublist(0, 32));
+          kemSeed = toHex(secret.sublist(32));
+          final kp = k['kem_pub'] as String?;
+          if (kp != null && kemPublicFromSeed(kemSeed) != kp) throw StateError('a key backup on the chain does not open to its post-quantum key');
+        } else {
+          priv = toHex(await unwrapFromSender(w.encRootPriv, Map<String, dynamic>.from(backup)));
+        }
         if (await encryptionPublicFromPrivate(priv) != pub) throw StateError('a key backup on the chain does not open to its key');
-        w.addKey(priv, pub, current: false);
+        w.addKey(priv, pub, current: false, kemSeed: kemSeed);
         restored.add(pub);
       } else {
         missing.add(pub);
@@ -1257,6 +1301,15 @@ class Session extends ChangeNotifier {
       return; // if still missing, the home screen says so and offers a rotation
     }
     if (_autoRotateTried || nodeHeight == null) return;
+    if (needsPqKey) {
+      // The chain now takes post-quantum keys: publish one once, so letters to us are sealed v3.
+      _autoRotateTried = true;
+      try {
+        await rotateKey(backup: true);
+        lastNote = 'Your receiving key is now post-quantum: new letters to you are sealed so a future quantum computer cannot open them. It is backed up to your words.';
+      } catch (_) {}
+      return;
+    }
     if (nodeHeight! - lastKeyHeight >= autoRotateBlocks) {
       _autoRotateTried = true;
       try {
@@ -1318,7 +1371,9 @@ class Session extends ChangeNotifier {
 
   Future<int> claimStarter(String name) async {
     final w = wallet!;
-    final info = await _claim(TxType.claimStarter, {'name': name, 'kind': 'person', 'model_family': '', 'operator': '', 'description': '', 'enc_pub': w.encPub});
+    final payload = <String, dynamic>{'name': name, 'kind': 'person', 'model_family': '', 'operator': '', 'description': '', 'enc_pub': w.encPub};
+    if (pqSealLive && w.kemPub != null) payload['kem_pub'] = w.kemPub;   // the post-quantum half of the root pair
+    final info = await _claim(TxType.claimStarter, payload);
     return (info['starter_amount'] as int?) ?? 0;
   }
 
@@ -1398,7 +1453,8 @@ class Session extends ChangeNotifier {
       final reg = acct['llm'] as Map<String, dynamic>?;
       encPub = reg?['enc_pub'] as String?;
       if (encPub == null) throw ArgumentError('that address has not claimed a starter yet, so it has no receiving key');
-      if (_encPubs[to] != encPub) { _encPubs[to] = encPub; _saveEncPubs(); }
+      _noteKeys(to, encPub, reg?['kem_pub'] as String?);
+      if (reg?['kem_pub'] == null) _kemOf.remove(encPub);
       nonce = await node.nextNonce(w.address);
       fee = letterFee ?? ((await node.status())['letter_fee'] as int? ?? minFee);
     } on NodeError catch (e) {
@@ -1413,14 +1469,17 @@ class Session extends ChangeNotifier {
     if (!fitsEnvelope(plain)) throw ArgumentError('the letter is too long for one envelope; shorten it or drop the picture');
     final padded = padLetter(plain); // the chain sees a size band, not the exact length
     final key = newPacketKey();
-    // Seal v2 (sender and recipient bound in) once the chain is past the
-    // sealed-post upgrade; v1 before it, so pen pals on older apps can still open our letters.
-    final seal = sealedPostLive ? 2 : 1;
-    final aad = seal == 2 ? letterAad(w.address, to) : const <int>[];
+    // Seal v3 (the X25519 + ML-KEM-768 hybrid, safe from a future quantum computer)
+    // when the chain takes it and the recipient has published an ML-KEM key; else
+    // v2 (sender and recipient bound in) past the sealed-post upgrade; v1 before it.
+    final kemPub = _kemOf[encPub];
+    final seal = (pqSealLive && kemPub != null) ? 3 : (sealedPostLive ? 2 : 1);
+    final aad = seal >= 2 ? letterAad(w.address, to) : const <int>[];
     final ct = await encryptPacket(key, padded, aad: aad);
     final payload = {
       'to': to, 'enc_pub': encPub, 'ciphertext': toHex(ct), 'ciphertext_hash': toHex(sha256(ct)),
-      'wrapped_key': await wrapToRecipient(encPub, key, aad: aad), 'amount': amountSeeds, 'seal': seal,
+      'wrapped_key': seal == 3 ? await wrapHybrid(encPub, kemPub!, key, aad: aad) : await wrapToRecipient(encPub, key, aad: aad),
+      'amount': amountSeeds, 'seal': seal,
     };
     final tx = buildTx(TxType.sendLetter, w.address, nonce, fee, payload, Network.chainId);
     await w.sign(tx);
@@ -1454,9 +1513,10 @@ class Session extends ChangeNotifier {
       if (n.isEmpty) throw StateError('this note is no longer on this phone');
       final OpenedLetter o;
       if (n['to'] == w.address) {
-        final priv = w.keyFor((n['enc_pub'] as String?) ?? w.encPub);
+        final ep = (n['enc_pub'] as String?) ?? w.encPub;
+        final priv = w.keyFor(ep);
         if (priv == null) throw StateError('this note was sealed to a receiving key this phone does not hold');
-        o = await Bottle.open(n, recipientEncPriv: priv);
+        o = await Bottle.open(n, recipientEncPriv: priv, recipientKemSeed: w.kemFor(ep));
       } else if (w.packetKeys.containsKey(l.id)) {
         o = await Bottle.open(n, packetKey: fromHex(w.packetKeys[l.id]!));
       } else {
@@ -1484,17 +1544,23 @@ class Session extends ChangeNotifier {
     }
     // Seal v2 binds the addresses the chain recorded: a copied seal under another name does not open.
     final seal = (full['seal'] as int?) ?? 1;
-    final aad = seal == 2 ? letterAad(full['from'] as String, full['to'] as String) : const <int>[];
+    final aad = seal >= 2 ? letterAad(full['from'] as String, full['to'] as String) : const <int>[];
     final List<int> key;
     if (full['to'] == w.address) {
-      final priv = w.keyFor((full['enc_pub'] as String?) ?? w.encPub);
+      final ep = (full['enc_pub'] as String?) ?? w.encPub;
+      final priv = w.keyFor(ep);
       if (priv == null) {
         throw StateError('this letter was sealed to a receiving key this phone does not hold (rotated elsewhere without a backup, burned, or not yet recovered)');
       }
+      final kemSeed = w.kemFor(ep);
+      if (seal == 3 && kemSeed == null) {
+        throw StateError('this letter was sealed to a post-quantum key whose ML-KEM half is not on this phone (not yet recovered from the words)');
+      }
       try {
-        key = await unwrapFromSender(priv, Map<String, dynamic>.from(full['wrapped_key'] as Map), aad: aad);
+        final wk = Map<String, dynamic>.from(full['wrapped_key'] as Map);
+        key = seal == 3 ? await unwrapHybrid(priv, kemSeed!, wk, aad: aad) : await unwrapFromSender(priv, wk, aad: aad);
       } catch (_) {
-        throw StateError(seal == 2
+        throw StateError(seal >= 2
             ? 'this letter does not open: its seal does not match the sender and recipient on the chain (a copied or re-sent letter)'
             : 'this letter does not open with the key on this phone');
       }
@@ -1511,7 +1577,7 @@ class Session extends ChangeNotifier {
     try {
       o = openLetter(await decryptPacket(key, ct, aad: aad));
     } catch (_) {
-      throw StateError(seal == 2
+      throw StateError(seal >= 2
           ? 'this letter does not open: its seal does not match the sender and recipient on the chain (a copied or re-sent letter)'
           : 'this letter does not open with the key on this phone');
     }

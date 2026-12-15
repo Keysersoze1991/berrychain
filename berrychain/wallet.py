@@ -43,7 +43,7 @@ from . import crypto, tx as T
 
 PASSPHRASE_ENV = "BERRY_WALLET_PASSPHRASE"
 SCRYPT_N, SCRYPT_R, SCRYPT_P = 1 << 15, 8, 1          # ~32 MB, ~0.1 s on a laptop
-_SECRET_FIELDS = ("sign_priv", "enc_priv", "packet_keys", "mnemonic", "enc_keys", "enc_root_priv")
+_SECRET_FIELDS = ("sign_priv", "enc_priv", "packet_keys", "mnemonic", "enc_keys", "enc_root_priv", "kem_keys", "kem_root_seed")
 _AAD = b"berry-wallet-v1"
 
 
@@ -119,10 +119,34 @@ class Wallet:
         self.enc_keys: dict[str, str] = dict(d.get("enc_keys", {}))
         self.enc_keys.setdefault(crypto.encryption_public_from_private(self.enc_root_priv), self.enc_root_priv)
         self.enc_keys.setdefault(self.enc_pub, self.enc_priv)
+        # Post-quantum halves (ML-KEM-768 seeds), keyed by the X25519 public key they
+        # pair with. The root pair's KEM seed comes from the words when there are
+        # some; an older wallet without words gets a random one, kept on save.
+        self.kem_keys: dict[str, str] = dict(d.get("kem_keys", {}))
+        root_kem = d.get("kem_root_seed")
+        if not root_kem and self.mnemonic:
+            from .mnemonic import kem_seed_from_phrase
+            root_kem = kem_seed_from_phrase(self.mnemonic)
+        self.kem_root_seed: str = root_kem or crypto.new_kem_seed()
+        self.kem_keys.setdefault(self.root_enc_pub, self.kem_root_seed)
 
     @property
     def root_enc_pub(self) -> str:
         return crypto.encryption_public_from_private(self.enc_root_priv)
+
+    @property
+    def root_kem_pub(self) -> str:
+        return crypto.kem_public_from_seed(self.kem_root_seed)
+
+    def kem_for(self, enc_pub: str) -> str | None:
+        """The ML-KEM seed paired with one of this wallet's receiving keys, if any."""
+        return self.kem_keys.get(enc_pub)
+
+    @property
+    def kem_pub(self) -> str | None:
+        """The ML-KEM public key paired with the current receiving key, if any."""
+        s = self.kem_for(self.enc_pub)
+        return crypto.kem_public_from_seed(s) if s else None
 
     def key_for(self, enc_pub: str) -> str | None:
         """The private half of one of this wallet's receiving keys, or None if
@@ -130,10 +154,12 @@ class Wallet:
         or not yet recovered from the chain)."""
         return self.enc_keys.get(enc_pub)
 
-    def add_key(self, enc_priv: str, enc_pub: str | None = None, current: bool = True) -> str:
-        """Remember a receiving key; by default it becomes the current one."""
+    def add_key(self, enc_priv: str, enc_pub: str | None = None, current: bool = True, kem_seed: str | None = None) -> str:
+        """Remember a receiving key (and its ML-KEM half); by default it becomes the current one."""
         enc_pub = enc_pub or crypto.encryption_public_from_private(enc_priv)
         self.enc_keys[enc_pub] = enc_priv
+        if kem_seed:
+            self.kem_keys[enc_pub] = kem_seed
         if current:
             self.enc_priv, self.enc_pub = enc_priv, enc_pub
         return enc_pub
@@ -144,6 +170,7 @@ class Wallet:
         either, rotate first."""
         if enc_pub in (self.root_enc_pub, self.enc_pub):
             return False
+        self.kem_keys.pop(enc_pub, None)
         return self.enc_keys.pop(enc_pub, None) is not None
 
     # ------------------------------------------------------------ files
@@ -192,7 +219,8 @@ class Wallet:
     def to_dict(self) -> dict:
         pub = {"label": self.label, "address": self.address, "sign_pub": self.sign_pub, "enc_pub": self.enc_pub}
         secrets = {"sign_priv": self.sign_priv, "enc_priv": self.enc_priv, "packet_keys": self.packet_keys,
-                   "enc_keys": self.enc_keys, "enc_root_priv": self.enc_root_priv}
+                   "enc_keys": self.enc_keys, "enc_root_priv": self.enc_root_priv,
+                   "kem_keys": self.kem_keys, "kem_root_seed": self.kem_root_seed}
         if self.mnemonic:
             secrets["mnemonic"] = self.mnemonic
         if self.passphrase:

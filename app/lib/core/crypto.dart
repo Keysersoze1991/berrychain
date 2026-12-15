@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart' as c;
 import 'package:cryptography/cryptography.dart';
 import 'package:pointycastle/export.dart' as pc;
+import 'package:pqcrypto/pqcrypto.dart' show PqcKem;
 
 import 'canonical.dart';
 
@@ -171,6 +172,77 @@ Future<Uint8List> unwrapFromSender(String recipientPrivHex, Map<String, dynamic>
       keyPair: kp, remotePublicKey: SimplePublicKey(epk, type: KeyPairType.x25519));
   final key = await _derive(_nonZero(await shared.extractBytes()), epk, rpk);
   return _aeadDecrypt(key, fromHex(blob['nonce'] as String), fromHex(blob['ct'] as String), [...epk, ...aad]);
+}
+
+// ------------------------------------------------- post-quantum (seal v3)
+//
+// Every receiving key can carry an ML-KEM-768 (FIPS 203) key beside its X25519
+// key. The KEM key is kept as its 64-byte seed (d || z), so the words can
+// derive it like the others. A letter sealed with the hybrid stays shut unless
+// both X25519 and ML-KEM-768 are broken. Byte for byte berrychain/crypto.py.
+
+const kemSeedBytes = 64, kemPubBytes = 1184, kemCtBytes = 1088;
+const _hybrid = 'berry-hybrid-v1';
+final _kem = PqcKem.kyber768;
+
+String newKemSeed() => toHex(randomBytes(kemSeedBytes));
+
+/// (publicKey, secretKey) for a 64-byte seed.
+(Uint8List, Uint8List) _kemPair(String seedHex) {
+  final seed = fromHex(seedHex);
+  if (seed.length != kemSeedBytes) throw const FormatException('an ML-KEM seed is 64 bytes');
+  return _kem.generateKeyPair(Uint8List.fromList(seed));
+}
+
+String kemPublicFromSeed(String seedHex) => toHex(_kemPair(seedHex).$1);
+
+bool isValidKemPub(String? pub) {
+  if (pub == null || pub.length != 2 * kemPubBytes) return false;
+  try {
+    fromHex(pub);
+    return true;
+  } on FormatException {
+    return false;
+  }
+}
+
+bool isHybridWrap(Object? blob) => blob is Map && blob.containsKey('kem_ct');
+
+Future<Uint8List> _deriveHybrid(List<int> ssPq, List<int> ssEc, List<int> epk, List<int> rpk, List<int> kemCt, List<int> kemPub) async {
+  final salt = sha256([...utf8.encode(_hybrid), ...epk, ...rpk, ...sha256(kemPub), ...kemCt]);
+  final hkdf = Hkdf(hmac: Hmac.sha256(), outputLength: 32);
+  final k = await hkdf.deriveKey(secretKey: SecretKey([...ssPq, ...ssEc]), nonce: salt, info: utf8.encode(_hybrid));
+  return Uint8List.fromList(await k.extractBytes());
+}
+
+/// Seal [plaintext] to a receiving key pair (X25519 + ML-KEM-768).
+/// Returns {epk, kem_ct, nonce, ct}.
+Future<Map<String, String>> wrapHybrid(String recipientPubHex, String recipientKemPubHex, List<int> plaintext, {List<int> aad = const []}) async {
+  final rpk = fromHex(recipientPubHex);
+  final kemPub = fromHex(recipientKemPubHex);
+  final eph = await _x.newKeyPairFromSeed(randomBytes(32));
+  final epk = (await eph.extractPublicKey()).bytes;
+  final shared = await _x.sharedSecretKey(keyPair: eph, remotePublicKey: SimplePublicKey(rpk, type: KeyPairType.x25519));
+  final ssEc = _nonZero(await shared.extractBytes());
+  final (kemCt, ssPq) = _kem.encapsulate(kemPub);
+  final key = await _deriveHybrid(ssPq, ssEc, epk, rpk, kemCt, kemPub);
+  final nonce = randomBytes(12);
+  final ct = await _aeadEncrypt(key, nonce, plaintext, [...epk, ...kemCt, ...aad]);
+  return {'epk': toHex(epk), 'kem_ct': toHex(kemCt), 'nonce': toHex(nonce), 'ct': toHex(ct)};
+}
+
+Future<Uint8List> unwrapHybrid(String recipientPrivHex, String kemSeedHex, Map<String, dynamic> blob, {List<int> aad = const []}) async {
+  final kp = await _x.newKeyPairFromSeed(fromHex(recipientPrivHex));
+  final rpk = (await kp.extractPublicKey()).bytes;
+  final (kemPub, kemSk) = _kemPair(kemSeedHex);
+  final epk = fromHex(blob['epk'] as String);
+  final kemCt = fromHex(blob['kem_ct'] as String);
+  if (kemCt.length != kemCtBytes) throw const FormatException('ML-KEM ciphertext has the wrong length');
+  final shared = await _x.sharedSecretKey(keyPair: kp, remotePublicKey: SimplePublicKey(epk, type: KeyPairType.x25519));
+  final ssEc = _nonZero(await shared.extractBytes());
+  final ssPq = _kem.decapsulate(kemSk, kemCt);
+  final key = await _deriveHybrid(ssPq, ssEc, epk, rpk, kemCt, kemPub);
+  return _aeadDecrypt(key, fromHex(blob['nonce'] as String), fromHex(blob['ct'] as String), [...epk, ...kemCt, ...aad]);
 }
 
 Uint8List newPacketKey() => randomBytes(32);

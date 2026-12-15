@@ -9,6 +9,8 @@ the two wallet keys are drawn with HKDF-SHA256:
 
     sign_priv = HKDF(seed, info="berry-sign-v1")     Ed25519 seed, the address
     enc_priv  = HKDF(seed, info="berry-enc-v1")      X25519, receives letters
+    kem_seed  = HKDF(seed, info="berry-kem-v1", 64)  ML-KEM-768 seed (d || z), the
+                                                      post-quantum half of the root key
 
 The phone app derives exactly the same bytes (app/lib/core/mnemonic.dart),
 checked against shared vectors.
@@ -79,6 +81,12 @@ def seed_from_phrase(phrase: str) -> bytes:
 
 def _hkdf(seed: bytes, info: bytes) -> bytes:
     return HKDF(algorithm=SHA256(), length=32, salt=None, info=info).derive(seed)
+
+
+def kem_seed_from_phrase(phrase: str) -> str:
+    """The 64-byte ML-KEM-768 seed of the root receiving key, as hex."""
+    seed = seed_from_phrase(phrase)
+    return HKDF(algorithm=SHA256(), length=64, salt=None, info=b"berry-kem-v1").derive(seed).hex()
 
 
 def keys_from_phrase(phrase: str) -> tuple[str, str]:

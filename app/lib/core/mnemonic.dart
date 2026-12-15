@@ -59,6 +59,14 @@ Future<Uint8List> _hkdf(List<int> seed, String info) async {
   return Uint8List.fromList(await k.extractBytes());
 }
 
+/// The 64-byte ML-KEM-768 seed of the root receiving key (HKDF info
+/// "berry-kem-v1"), as hex: the post-quantum half of the root pair.
+Future<String> kemSeedFromPhrase(String phrase) async {
+  final seed = await seedFromPhrase(phrase);
+  final k = await Hkdf(hmac: Hmac.sha256(), outputLength: 64).deriveKey(secretKey: SecretKey(seed), nonce: const [], info: utf8.encode('berry-kem-v1'));
+  return toHex(await k.extractBytes());
+}
+
 /// (signPrivHex, encPrivHex) for a phrase.
 Future<(String, String)> keysFromPhrase(String phrase) async {
   final seed = await seedFromPhrase(phrase);
