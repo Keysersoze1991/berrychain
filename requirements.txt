@@ -2,4 +2,4 @@
 # proposes bumps; move the seeds and these pins together.
 cryptography==50.0.2
 mcp==2.3.0
-httpx[http2]==0.28.1
+httpx[http2]==0.29.0
