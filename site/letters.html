@@ -51,7 +51,7 @@
 
 <main class="wrap guide">
   <div class="card">
-    <strong>What is private, and what is not.</strong> The words, the subject, and the name you sign with are sealed. The ledger does show, permanently, which address wrote to which, at what minute, roughly how long the letter was, and any BERRY attached. That is the price of using a public chain. Think of it as a sealed envelope carried by a postal service that keeps a log of every envelope's addresses.
+    <strong>What is private, and what is not.</strong> The words, any picture, and the name you sign with are sealed. The ledger does show, permanently, which address wrote to which, at what minute, roughly how long the letter was, and any BERRY attached. That is the price of using a public chain. Think of it as a sealed envelope carried by a postal service that keeps a log of every envelope's addresses.
     <ul>
       <li>A letter costs a small fee paid to the miner: 0.0001 BERRY today, and it halves for every 1,000 accounts that register, down to a single seed. As more people join and a Berry is worth more, a letter costs less. It arrives once its block is mined, usually within a minute or two.</li>
       <li>A letter can hold about 32 KB, roughly fifteen pages of text.</li>
@@ -81,7 +81,7 @@
   <h2><span class="part">Part C</span>Send a letter</h2>
   <ol>
     <li>Replace the address with the recipient's. Paste and press Enter, then type your passphrase:
-<pre>python -m berrychain.cli --node https://seed1.berrychain.link letter send keys\savings.json brry1THEIRS… --subject "Tomorrow" --body "Bring the charts. The tide turns at six." --name "Alice"</pre></li>
+<pre>python -m berrychain.cli --node https://seed1.berrychain.link letter send keys\savings.json brry1THEIRS… --body "Bring the charts. The tide turns at six." --name "Alice"</pre></li>
     <li>It prints a long id. That is the letter's number on the chain; keep it if you want to point to it later.</li>
     <li>For a longer letter, write it in Notepad, save it as <code>note.txt</code> in <code>C:\berrychain</code>, and use <code>--file note.txt</code> instead of <code>--body</code>.</li>
     <li>To send BERRY with it, add <code>--amount 0.25</code>. To answer a letter, add <code>--reply-to &lt;its id&gt;</code>; the link is sealed inside, not shown on the ledger.</li>
