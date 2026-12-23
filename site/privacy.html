@@ -24,11 +24,14 @@
   <div class="hero" style="padding-top:36px">
     <p class="eyebrow" style="color:var(--brass)">Privacy policy · BerryChain app and network</p>
     <h1 style="color:var(--ink)">What we know about you: almost nothing.</h1>
-    <p class="lede">This policy covers the BerryChain app for Android, iPhone and the browser, and the seed nodes at berrychain.link. Last updated 15 November 2026.</p>
+    <p class="lede">This policy covers the BerryChain app for Android, iPhone and the browser, and the seed nodes at berrychain.link. Last updated 23 December 2026.</p>
   </div>
 
-  <h2>No accounts, no sign-up, no collection</h2>
-  <p>The app has no user accounts. It does not ask for your name, email, phone number or contacts, and it has no analytics, advertising or crash-reporting libraries. We do not collect, store or sell personal information, and we have no servers that hold anything about you beyond what the public ledger holds, described below.</p>
+  <h2>Who we are</h2>
+  <p>BerryChain is made and run by Beyond AM Capital Pty Ltd, an Australian company based in New South Wales. When this page says "we" or "us", it means that company, and it is the one responsible for the information our servers handle. The public ledger is different: every node on the network keeps its own copy, and no one company controls it.</p>
+
+  <h2>No accounts, no sign-up, no tracking</h2>
+  <p>The app has no user accounts. It does not ask for your name, email, phone number or contacts, and it has no analytics, advertising or crash-reporting libraries. We do not sell personal information. What our servers do keep is listed on this page: short-lived web logs, and only if you use them, instant notices, parcels, letters you exchange with the Harbourmaster, and scores in the games.</p>
 
   <h2>Your keys stay on your phone</h2>
   <p>The app creates a wallet (the app calls it your treasure chest) on your device: a signing key, a receiving key and, for wallets made with version 0.4 or later, twelve recovery words. These are kept in a file on the phone, sealed with a passphrase you choose. They never leave the phone unless you export them yourself. We cannot recover a lost passphrase or lost words; nobody can.</p>
@@ -43,10 +46,10 @@
   <p>Because the ledger is permanent, nothing written to it can be deleted, including by us. Use a fresh wallet for any correspondence you would not want linked to your address.</p>
 
   <h2>Network requests</h2>
-  <p>The app talks to the seed nodes (seed1 and seed2 at berrychain.link) or to any node you configure, over HTTPS, to read the chain and to submit your transactions. A node sees your IP address and the requests you make, as any web server does; the seed nodes keep ordinary web-server logs for a short time for operations and do not use them for anything else. The app also fetches nothing from any third party.</p>
+  <p>The app talks to the seed nodes (seed1 and seed2 at berrychain.link) or to any node you configure, over HTTPS, to read the chain and to submit your transactions. A node sees your IP address and the requests you make, as any web server does; the seed nodes keep ordinary web-server logs for about two weeks for operations and do not use them for anything else. The app also fetches nothing from any third party.</p>
 
   <h2>Instant notices on iPhone (optional)</h2>
-  <p>On iPhone, Settings has a switch called <em>Tell me straight away</em>. It is off unless you turn it on. When it is on, the app hands your phone's Apple push token to a BerryChain seed node, signed by your wallet, and the seed keeps the pairing of that token and your address. The seed then sends an Apple push the moment a letter for your address is carried in a block. The push says that a letter has arrived and nothing else: not who wrote it, not what it says, not any coins attached. This is the only thing any server of ours stores about you. Turn the switch off and the seed forgets the pairing at once; Apple is told nothing about your address. Android phones use the app's own background check instead and register nothing.</p>
+  <p>On iPhone, Settings has a switch called <em>Tell me straight away</em>. It is off unless you turn it on. When it is on, the app hands your phone's Apple push token to a BerryChain seed node, signed by your wallet, and the seed keeps the pairing of that token and your address. The seed then sends an Apple push the moment a letter for your address is carried in a block. The push says that a letter has arrived and nothing else: not who wrote it, not what it says, not any coins attached. The pairing is all the notice service keeps. Turn the switch off and the seed forgets the pairing at once; Apple is told nothing about your address. Android phones use the app's own background check instead and register nothing.</p>
 
   <h2>Carrying letters between nearby phones (optional)</h2>
   <p>Settings has a switch called <em>Carry letters for nearby pen pals</em>. It is off unless you turn it on. While it is on, the phone looks for other phones running the app nearby, over Bluetooth and Wi-Fi, and the phones hand each other the sealed letters waiting in their outboxes so that whichever reaches the internet first can deliver them. A nearby phone sees a random name made up for that session and the sealed, signed letters themselves, which it cannot read or change. No server of ours is involved and your location is not read.</p>
@@ -55,13 +58,17 @@
   <p>A letter can carry a file too big for the chain. The app seals the file on your phone with a one-off key, pays a small BERRY fee to a seed node's parcel room, and uploads the sealed copy there; the key travels only inside the sealed letter. The parcel room keeps the sealed file for up to 30 days and hands it to the recipient's app, which checks it and opens it. The room learns the sender's address, the file's size and a hash of the sealed bytes: not the file name, not the contents, not who it is for. Burning the letter asks the room to delete the parcel at once.</p>
 
   <h2 id="delete">Deleting your data</h2>
-  <p>There is no account to close and nothing of yours on our servers except, if you chose it, two things you control from the app: the pairing of your phone with your address for instant notices (switch off <em>Tell me straight away</em> in Settings and the seed forgets it at once), and any parcel you sent (burn the letter that carried it and the parcel room deletes it at once; otherwise it is deleted after 30 days). Letters and transactions on the public ledger are permanent and cannot be deleted by anyone, including us; the app lets you remove or burn letters from your own device. To make the app forget everything, delete the app: the chest file and all local data go with it, and your twelve words remain the only way back.</p>
+  <p>There is no account to close. Two things our servers may hold are yours to delete from the app: the pairing of your phone with your address for instant notices (switch off <em>Tell me straight away</em> in Settings and the seed forgets it at once), and any parcel you sent (burn the letter that carried it and the parcel room deletes it at once; otherwise it is deleted after 30 days). The Harbourmaster's recent letters and the game scores, described below, have no delete button in the app; contact us about them. Letters and transactions on the public ledger are permanent and cannot be deleted by anyone, including us; the app lets you remove or burn letters from your own device. To make the app forget everything, delete the app: the chest file and all local data go with it, and your twelve words remain the only way back.</p>
 
   <h2>Camera and photos</h2>
   <p>If you choose to attach a picture to a letter, the app asks the system camera or gallery for one picture, shrinks it on the phone, and seals it inside the letter. The picture is not sent anywhere else and no permission is used until you tap the button.</p>
 
   <h2>The Harbourmaster</h2>
-  <p>Letters you write to the Harbourmaster address are answered by a language model run by the project. To write a reply, the model is shown the words of your letter and your recent letters to it. That text is sent to the model provider (Anthropic) for processing under their terms and is not used by us for anything but the reply. Do not write anything to the Harbourmaster that you would not tell a stranger.</p>
+  <p>The Harbourmaster is not a person. Letters you write to that address are opened on our server and answered by an AI model from Anthropic, a company based in the United States. To write a reply, the model is sent the words of your letter, the name you signed with, the start of your address, and the recent letters between you. Pictures are not sent. Once a week the opening of each letter is sent again, to choose the letter of the week. Anthropic processes that text under its own terms.</p>
+  <p>So that replies make sense, our server keeps up to the last twelve letters between you and the Harbourmaster, with older ones dropping off as new ones arrive, and nightly backup copies of them. We use them only to write replies, choose the letter of the week and look after the service. Letters between you and anyone else are never opened by us or sent to an AI: we cannot read them. Do not write anything to the Harbourmaster that you would not tell a stranger.</p>
+
+  <h2>The games</h2>
+  <p>Walk the Plank and MTB Crazy are optional. Walk the Plank keeps the name you play under, your answers and your score for about 90 days (practice games until newer ones replace them), and the names of weekly winners for longer. An answer that is not on its list is sent to Anthropic's AI model to be judged, without your name or address. MTB Crazy keeps the name, address and ride recording of each record holder, and a list of past records. Names and scores are shown on the public boards. The Harbourmaster pays prizes from both, by letter.</p>
 
   <h2>Children</h2>
   <p>The app is not directed at children under 13 and we knowingly collect nothing from anyone.</p>
