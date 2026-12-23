@@ -67,7 +67,8 @@ class PenPalTests(unittest.TestCase):
         replies = self.node.inbox(self.alice)
         self.assertEqual(len(replies), 1)
         env = open_letter(self.node.read_letter(self.alice, replies[0]["id"]))
-        self.assertEqual(env["subject"], "Re: the tide")
+        self.assertEqual(env["subject"], "")                 # the Harbourmaster writes no subject,
+        self.assertTrue(env["body"].startswith("The tide turns"), env["body"])   # and a model that adds one has it dropped
         self.assertEqual(env["reply_to"], lid)
         self.assertEqual(env["from_name"], "the Harbourmaster")
         self.assertIn("harbour", env["body"])
@@ -159,7 +160,8 @@ class PenPalTests(unittest.TestCase):
         prize = [l for l in self.node.inbox(self.bob) if l["amount"] == params.HARBOUR_PRIZE]
         self.assertEqual(len(prize), 1)
         env = open_letter(self.node.read_letter(self.bob, prize[0]["id"]))
-        self.assertEqual(env["subject"], "Letter of the week")
+        self.assertEqual(env["subject"], "")
+        self.assertIn("the week's prize is yours", env["body"])
         self.assertIn("light on the water", env["body"])
         self.assertIn("5 BERRY rides with this letter", env["body"])
         self.assertEqual(self.pp.state["week_letters"], [])
@@ -173,6 +175,15 @@ class PenPalTests(unittest.TestCase):
         self.assertEqual(self.pp.state["last_winner"], self.bob.address)
         self.assertEqual(self.pp.state["week_letters"], [])
 
+    def test_a_letter_without_a_subject_reads_naturally_to_the_model(self):
+        self.write(self.alice, "Just a line, as the app sends it now.", subject="")
+        self.pp.tick()
+        prompt = self.model.calls[-1][1][-1]["content"]
+        self.assertIn("Just a line, as the app sends it now.", prompt)
+        self.assertNotIn("Subject:", prompt)
+        self.assertNotIn("no subject", prompt)
+        self.assertIn("no subject line", self.model.calls[-1][0])
+
     def test_first_block_bonus_for_a_pen_pal_who_mines(self):
         self.write(self.alice, "hello from the spare room")
         self.pp.tick()                   # answers, and watches blocks from here on
@@ -185,7 +196,8 @@ class PenPalTests(unittest.TestCase):
         bonus = [l for l in self.node.inbox(self.alice) if l["amount"] == params.HARBOUR_PRIZE]
         self.assertEqual(len(bonus), 1)
         env = open_letter(self.node.read_letter(self.alice, bonus[0]["id"]))
-        self.assertEqual(env["subject"], "Your first block")
+        self.assertEqual(env["subject"], "")
+        self.assertIn("the first I have seen you find", env["body"])
         self.assertIn("5 BERRY rides with this letter", env["body"])
         self.h._mine_with(self.alice)    # once only
         self.assertNotIn("first-block", self.pp.tick())
@@ -206,7 +218,7 @@ class PenPalTests(unittest.TestCase):
     def alarms(self):
         self.h.mine()
         return [open_letter(self.node.read_letter(self.bob, r["id"])) for r in self.node.inbox(self.bob)
-                if open_letter(self.node.read_letter(self.bob, r["id"]))["subject"] == "Harbour alarm"]
+                if open_letter(self.node.read_letter(self.bob, r["id"]))["body"].startswith("Alarm from the harbour watch:")]
 
     def test_watch_is_quiet_when_all_is_well(self):
         self.pp.steward = self.bob.address

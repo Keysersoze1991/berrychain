@@ -50,8 +50,8 @@ is a node rule, not consensus; blocks are unchanged.
 Tests: `tests/test_finality.py`.
 
 **Nobody was watching the seeds.** The Harbourmaster now runs a harbour
-watch inside its 5-minute tick and letters the steward (subject "Harbour
-alarm", once a day per condition) when another seed stops answering for
+watch inside its 5-minute tick and letters the steward (an "Alarm
+from the harbour watch", once a day per condition) when another seed stops answering for
 `watch_down_ticks` ticks, when the block `watch_reorg_depth` below the tip
 changes hash between ticks (a reorg under the node), or when the treasury
 pays out more than `treasury_outflow_alert_seeds` in a UTC day. Fixed rules;
