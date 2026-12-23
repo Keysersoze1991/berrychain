@@ -362,7 +362,7 @@ class _ReadLetterScreenState extends State<ReadLetterScreen> {
     final group = o?.group == null ? null : (s.groupById(o!.group!.id) ?? o.group);
     return Scaffold(
       appBar: AppBar(
-        title: Text(o?.subject.isNotEmpty == true ? o!.subject : 'Letter'),
+        title: Text(knownName?.isNotEmpty == true ? knownName! : 'Letter', maxLines: 1, overflow: TextOverflow.ellipsis),
         actions: [
           IconButton(
             icon: Icon(s.isRemoved(l.id) ? Icons.restore_from_trash_outlined : Icons.delete_outline),
@@ -408,20 +408,23 @@ class _ReadLetterScreenState extends State<ReadLetterScreen> {
             _ParcelCard(o!.parcel!),
             const SizedBox(height: 16),
           ],
+          // The app no longer asks for a subject, but older apps and the command line still send one: show it, unless it is only "Re: ...".
+          if (o != null && o.subject.trim().isNotEmpty && !o.subject.startsWith('Re:'))
+            Padding(padding: const EdgeInsets.only(bottom: 8), child: SelectableText(o.subject.trim(), style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700))),
           if (o != null) SelectableText(o.body, style: TextStyle(fontSize: 16, height: 1.5, fontFamily: o.isHex ? 'monospace' : null)),
           if (o != null && widget.incoming) ...[
             const SizedBox(height: 24),
             OutlinedButton.icon(
               icon: const Icon(Icons.reply),
               label: Text(group != null ? 'Reply to ${knownName?.isNotEmpty == true ? knownName : 'the sender'} only' : 'Reply'),
-              onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ComposeScreen(to: l.from, subject: o.subject.startsWith('Re:') ? o.subject : 'Re: ${o.subject}', replyTo: l.id))),
+              onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ComposeScreen(to: l.from, replyTo: l.id))),
             ),
             if (group != null) ...[
               const SizedBox(height: 10),
               FilledButton.icon(
                 icon: const Icon(Icons.reply_all),
                 label: Text('Reply to the crew (${group.members.length} people)'),
-                onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ComposeScreen(group: s.groupById(group.id) ?? group, subject: o.subject.startsWith('Re:') ? o.subject : 'Re: ${o.subject}', replyTo: l.id))),
+                onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ComposeScreen(group: s.groupById(group.id) ?? group, replyTo: l.id))),
               ),
             ],
           ],
@@ -462,8 +465,11 @@ class _ComposeScreenState extends State<ComposeScreen> {
     final d = widget.draft;
     draftId = d?.id ?? '${DateTime.now().millisecondsSinceEpoch}-${identityHashCode(this)}';
     to = TextEditingController(text: d?.to ?? widget.to ?? '');
-    subject = TextEditingController(text: d?.subject ?? widget.subject ?? '');
-    body = TextEditingController(text: d?.body ?? '');
+    // No subject box any more. A subject passed in (the founding seat application) travels hidden;
+    // a draft saved by an older version with a subject gets it as the first line of the letter.
+    final oldSubject = d?.subject.trim() ?? '';
+    subject = TextEditingController(text: d == null ? (widget.subject ?? '') : '');
+    body = TextEditingController(text: oldSubject.isEmpty ? (d?.body ?? '') : '$oldSubject\n\n${d!.body}');
     replyTo = d?.replyTo ?? widget.replyTo;
     group = widget.group ?? s.groupById(d?.groupId);
     if (d?.photoB64 != null) {
@@ -675,8 +681,6 @@ class _ComposeScreenState extends State<ComposeScreen> {
                 ),
               ),
           ],
-          const SizedBox(height: 12),
-          TextField(controller: subject, decoration: const InputDecoration(labelText: 'Subject (sealed)')),
           const SizedBox(height: 12),
           TextField(controller: body, minLines: 6, maxLines: 14, decoration: const InputDecoration(labelText: 'Letter (sealed)')),
           const SizedBox(height: 6),
