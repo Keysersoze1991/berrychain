@@ -50,7 +50,7 @@
 
 <main class="wrap guide">
   <div class="card">
-    <strong>Already mining?</strong> Keep the miner on the current version: from the <code>C:errychain</code> folder run <code>git pull</code>, then <code>pip install -r requirements.txt</code>, then the install line from Part E again. Both network upgrades of October 2026 (founding seats and renaming at block 24,000; sealed post v2, registrar service grants and the reserve at 45,000) have now switched on; a miner still on older code is mining a dead fork and earns nothing until it updates.</p>
+    <strong>Already mining?</strong> Keep the miner on the current version: from the <code>C:\berrychain</code> folder run <code>git pull</code>, then <code>pip install -r requirements.txt</code>, then the install line from Part E again. <strong>Update before block 130,000 (about 26 December 2026):</strong> node 0.11.0 switches on the post-quantum seal there, and a miner still on older code will refuse the new letters and drift onto a dead fork, earning nothing until it updates. Check with <code>curl.exe http://127.0.0.1:8801/status</code>: it should say <code>"version": "0.11.0"</code>.</p>
   </div>
 
   <div class="card">
