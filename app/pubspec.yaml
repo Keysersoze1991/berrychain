@@ -15,7 +15,7 @@ dependencies:
   # web letterbox too. Pinned exactly: a crypto library is upgraded deliberately.
   pqcrypto: 0.4.5
   pointycastle: ^4.0.0
-  http: ^1.2.2
+  http: ^1.7.0
   path_provider: ^2.1.4
   qr_flutter: ^4.1.0
   image_picker: ^1.2.4
